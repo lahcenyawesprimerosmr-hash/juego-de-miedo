@@ -430,102 +430,148 @@ function playScareStinger() {
 }
 
 // =============================================================
-// Grito de chica — generado proceduralmente (sin samples).
-// - 2 sawtooth detuneados con contorno de pitch ascendente + vibrato
-// - 2 picos de formante vocálico (~900 Hz y ~1700 Hz) → suena a vocal abierta
-// - Capa de ruido alto-pasado para el "aire" del grito
-// - Saturación tanh para empuje y volumen percibido alto
+// Grito de chica — versión PRO. Cadena:
+//   3 osciladores (2 sawtooth + 1 square al doble de frecuencia para harshness)
+//   → vibrato 7 Hz ±42 Hz + warble 14 Hz en amplitud
+//   → cadena de 3 formantes vocálicos (880 / 1850 / 2800 Hz)
+//   → high-shelf + saturación tanh oversample 4×
+//   → split: 70% directo + 30% reverb por convolución (IR procedural)
+//   Capa de aire: ruido modulado con filtro bandpass que barre 2.2→3.5 kHz
 // =============================================================
+
+// Reverb compartido (lazy-init) para varios efectos
+let _scareReverb = null;
+function getReverb(ac) {
+  if (_scareReverb && _scareReverb.context === ac) return _scareReverb;
+  const len = ac.sampleRate * 1.2; // 1.2 s de cola
+  const ir = ac.createBuffer(2, len, ac.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = ir.getChannelData(ch);
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      // Cola exponencial con ruido + early reflection en los primeros 30 ms
+      const early = i < ac.sampleRate * 0.03 ? Math.random() * 0.4 : 0;
+      d[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 2.3) + early;
+    }
+  }
+  const conv = ac.createConvolver();
+  conv.buffer = ir;
+  _scareReverb = conv;
+  return conv;
+}
+
 function playGirlScream(volume = 1.0) {
   const ac = controls.audio.getContext();
   if (ac.state === 'suspended') ac.resume();
   const now = ac.currentTime;
-  const dur = 1.7;
+  const dur = 1.9;
 
-  // Master gain — FUERTE
+  // === Bus master ===
   const master = ac.createGain();
   master.gain.setValueAtTime(0.0, now);
   master.gain.linearRampToValueAtTime(0.95 * volume, now + 0.04);
-  master.gain.linearRampToValueAtTime(0.85 * volume, now + 1.25);
-  master.gain.exponentialRampToValueAtTime(0.001,   now + dur);
+  master.gain.linearRampToValueAtTime(0.85 * volume, now + 1.4);
+  master.gain.exponentialRampToValueAtTime(0.001,    now + dur);
   master.connect(ac.destination);
 
-  // Saturación tanh (clipping suave) — añade armónicos y "rough"
+  // === Reverb send (compartido) ===
+  const reverb = getReverb(ac);
+  const revGain = ac.createGain();
+  revGain.gain.value = 0.35 * volume;
+  reverb.connect(revGain).connect(master);
+
+  // === Saturador (tanh, oversample 4×) ===
   const shaper = ac.createWaveShaper();
-  const curve = new Float32Array(1024);
-  for (let i = 0; i < 1024; i++) {
-    const x = (i - 512) / 512;
-    curve[i] = Math.tanh(x * 4.5);
+  const curve = new Float32Array(2048);
+  for (let i = 0; i < 2048; i++) {
+    const x = (i - 1024) / 1024;
+    curve[i] = Math.tanh(x * 5.5);
   }
   shaper.curve = curve;
-  shaper.oversample = '2x';
+  shaper.oversample = '4x';
   shaper.connect(master);
+  shaper.connect(reverb); // duplicate send a la convolución
 
-  // Cadena de formantes vocálicos en serie sobre la voz
+  // === Cadena de formantes (3 picos + high-shelf) ===
   const f1 = ac.createBiquadFilter();
-  f1.type = 'peaking'; f1.frequency.value = 900;  f1.Q.value = 4.5; f1.gain.value = 14;
+  f1.type = 'peaking'; f1.frequency.value = 880;  f1.Q.value = 4;   f1.gain.value = 16;
   const f2 = ac.createBiquadFilter();
-  f2.type = 'peaking'; f2.frequency.value = 1700; f2.Q.value = 4;   f2.gain.value = 11;
+  f2.type = 'peaking'; f2.frequency.value = 1850; f2.Q.value = 3.5; f2.gain.value = 12;
+  const f3 = ac.createBiquadFilter();
+  f3.type = 'peaking'; f3.frequency.value = 2800; f3.Q.value = 4;   f3.gain.value = 8;
   const hp = ac.createBiquadFilter();
-  hp.type = 'highpass'; hp.frequency.value = 260;
+  hp.type = 'highpass'; hp.frequency.value = 280;
   const hs = ac.createBiquadFilter();
-  hs.type = 'highshelf'; hs.frequency.value = 3800; hs.gain.value = 5;
-  hp.connect(f1).connect(f2).connect(hs).connect(shaper);
+  hs.type = 'highshelf'; hs.frequency.value = 4000; hs.gain.value = 6;
+  hp.connect(f1).connect(f2).connect(f3).connect(hs).connect(shaper);
 
-  // Dos osciladores levemente desafinados — núcleo del grito
+  // === 3 osciladores: 2 sawtooth + 1 square al doble (harshness) ===
   const o1 = ac.createOscillator(); o1.type = 'sawtooth';
   const o2 = ac.createOscillator(); o2.type = 'sawtooth';
+  const o3 = ac.createOscillator(); o3.type = 'square';
 
-  // Contorno de pitch tipo grito (sube rápido, sostiene agudo, cae al final)
-  o1.frequency.setValueAtTime(680, now);
-  o1.frequency.linearRampToValueAtTime(1180, now + 0.22);
-  o1.frequency.linearRampToValueAtTime(1080, now + 0.55);
-  o1.frequency.linearRampToValueAtTime(1140, now + 1.0);
-  o1.frequency.linearRampToValueAtTime(420,  now + dur);
+  // Contorno de pitch (sube → sostén con micro-bumps → caída final)
+  const f0 = 680, peak = 1180;
+  function setContour(osc, mul) {
+    osc.frequency.setValueAtTime(f0 * mul, now);
+    osc.frequency.linearRampToValueAtTime(peak * mul,        now + 0.22);
+    osc.frequency.linearRampToValueAtTime(peak * 0.93 * mul, now + 0.55);
+    osc.frequency.linearRampToValueAtTime(peak * 1.03 * mul, now + 0.95);
+    osc.frequency.linearRampToValueAtTime(peak * 0.88 * mul, now + 1.4);
+    osc.frequency.linearRampToValueAtTime(420 * mul,         now + dur);
+  }
+  setContour(o1, 1.000);
+  setContour(o2, 1.015);   // 1.5% detune
+  setContour(o3, 2.000);   // octava más arriba (square = ladridos agudos)
 
-  o2.frequency.setValueAtTime(694, now);  // ~2% detune
-  o2.frequency.linearRampToValueAtTime(1198, now + 0.22);
-  o2.frequency.linearRampToValueAtTime(1095, now + 0.55);
-  o2.frequency.linearRampToValueAtTime(1158, now + 1.0);
-  o2.frequency.linearRampToValueAtTime(428,  now + dur);
-
-  // Vibrato (~6.5 Hz, ±35 Hz)
-  const vib = ac.createOscillator(); vib.frequency.value = 6.5;
-  const vibAmp = ac.createGain();    vibAmp.gain.value = 35;
+  // Vibrato 7 Hz (±42 Hz)
+  const vib = ac.createOscillator(); vib.frequency.value = 7;
+  const vibAmp = ac.createGain();    vibAmp.gain.value = 42;
   vib.connect(vibAmp);
   vibAmp.connect(o1.frequency);
   vibAmp.connect(o2.frequency);
+  vibAmp.connect(o3.frequency);
 
-  // Modulación de amplitud rápida (warble del grito)
-  const warble = ac.createOscillator(); warble.type = 'triangle'; warble.frequency.value = 13;
+  // Warble de amplitud 14 Hz
+  const warble = ac.createOscillator(); warble.type = 'triangle'; warble.frequency.value = 14;
   const warbleAmp = ac.createGain(); warbleAmp.gain.value = 0.12;
   const warbleBase = ac.createGain(); warbleBase.gain.value = 0.55;
   warble.connect(warbleAmp).connect(warbleBase.gain);
 
-  const oscBus = ac.createGain();
-  oscBus.gain.value = 1;
+  // Mix de osciladores (el square al 25 % para que no domine)
+  const o3Gain = ac.createGain(); o3Gain.gain.value = 0.25;
   o1.connect(warbleBase);
   o2.connect(warbleBase);
-  warbleBase.connect(oscBus).connect(hp);
+  o3.connect(o3Gain).connect(warbleBase);
+  warbleBase.connect(hp);
 
-  // Capa de aire / ruido respirado
+  // === Capa de aire / breath con sweep de filtro ===
   const bufSize = Math.floor(ac.sampleRate * dur);
   const buf = ac.createBuffer(1, bufSize, ac.sampleRate);
   const data = buf.getChannelData(0);
-  for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+  for (let i = 0; i < bufSize; i++) {
+    const t = i / bufSize;
+    const env = 0.3 + 0.7 * Math.sin(Math.PI * Math.pow(t, 0.7));
+    data[i] = (Math.random() * 2 - 1) * env;
+  }
   const noise = ac.createBufferSource(); noise.buffer = buf;
-  const noiseHP = ac.createBiquadFilter();
-  noiseHP.type = 'highpass'; noiseHP.frequency.value = 1800;
+  const noiseBP = ac.createBiquadFilter();
+  noiseBP.type = 'bandpass';
+  noiseBP.frequency.setValueAtTime(2200, now);
+  noiseBP.frequency.linearRampToValueAtTime(3500, now + 0.6);
+  noiseBP.Q.value = 1.4;
   const noiseGain = ac.createGain();
   noiseGain.gain.setValueAtTime(0, now);
-  noiseGain.gain.linearRampToValueAtTime(0.22 * volume, now + 0.08);
-  noiseGain.gain.linearRampToValueAtTime(0.06 * volume, now + 1.2);
+  noiseGain.gain.linearRampToValueAtTime(0.28 * volume, now + 0.1);
+  noiseGain.gain.linearRampToValueAtTime(0.10 * volume, now + 1.3);
   noiseGain.gain.linearRampToValueAtTime(0,             now + dur);
-  noise.connect(noiseHP).connect(noiseGain).connect(master);
+  noise.connect(noiseBP).connect(noiseGain).connect(shaper);
+  noise.connect(noiseBP).connect(noiseGain).connect(reverb);
 
-  // Arrancar todo
+  // Arrancar
   o1.start(now);    o1.stop(now + dur);
   o2.start(now);    o2.stop(now + dur);
+  o3.start(now);    o3.stop(now + dur);
   vib.start(now);   vib.stop(now + dur);
   warble.start(now); warble.stop(now + dur);
   noise.start(now); noise.stop(now + dur);
@@ -751,6 +797,7 @@ function addToInventory(itemId, label = null) {
   if (itemId === 'key_main_door') game.hasKey = true;
   renderInventory();
   showToast('obtenido: ' + (label || ITEM_LABELS[itemId] || itemId));
+  playPickupChime();
 }
 function renderInventory() {
   if (game.inventory.size === 0) {
@@ -799,15 +846,50 @@ function togglePause() {
 }
 
 // -------- Esconderse --------
+// Si te escondes durante la persecución, el monstruo "pierde el rastro"
+// a los ~8 segundos y la chase se desactiva (vuelve a estar pasivo).
+let _hideStartedAt = 0;
 function enterHide() {
   if (game.dead || game.paused) return;
   controls.setHidden(true);
   dom.hideOverlay.classList.remove('hidden');
-  showSubtitle('aguanta la respiración...', 2500);
+  _hideStartedAt = performance.now();
+  if (game.chase.active) {
+    showSubtitle('aguanta la respiración...', 2500);
+  } else {
+    showSubtitle('te escondes en la oscuridad...', 2000);
+  }
 }
 function exitHide() {
   controls.setHidden(false);
   dom.hideOverlay.classList.add('hidden');
+  _hideStartedAt = 0;
+}
+/**
+ * Mientras estés escondido, si pasa suficiente tiempo durante la persecución,
+ * el monstruo desiste y se va.
+ */
+function updateHideLogic(/* dt */) {
+  if (!controls.hidden || !game.chase.active) return;
+  const secs = (performance.now() - _hideStartedAt) / 1000;
+  if (secs > 8) {
+    // El monstruo desiste
+    showSubtitle('se ha ido... por ahora.', 3500);
+    env.figure.visible = false;
+    game.chase.active = false;
+    // Lo "respawneamos" lejos del jugador para próximos sustos
+    env.figure.position.set(0, 0.92, -27);
+    // El drone baja
+    if (ambientAudio) {
+      const t = ambientAudio.ac.currentTime;
+      ambientAudio.droneGain.gain.cancelScheduledValues(t);
+      ambientAudio.droneGain.gain.linearRampToValueAtTime(0.18, t + 3);
+      ambientAudio.noiseGain.gain.linearRampToValueAtTime(0.05, t + 3);
+    }
+    _hideStartedAt = 0;
+    setObjective('vuelve a la entrada antes de que vuelva');
+    env.unlockExitDoor();
+  }
 }
 
 // -------- Muerte --------
@@ -857,12 +939,42 @@ function startChase() {
   setObjective('¡huye! ¡vuelve a la entrada!');
   // Desbloquea la salida
   env.unlockExitDoor();
-  // Audio: drone se intensifica + sirena baja
+  // Audio: drone se intensifica + sirena baja + respiración del monstruo arranca
   rampUpChaseAudio();
+  startMonsterBreath();
 }
-// Box3 reutilizable + radio de la figura
-const FIGURE_RADIUS = 0.28;
+// =============================================================
+// SISTEMA DE NAVEGACIÓN DEL MONSTRUO
+// - Box3 reutilizable para colisión
+// - Waypoints repartidos por la casa para "teleport-recover" cuando se atasca
+// - Detección de atasco basada en distancia recorrida en el último ciclo
+// =============================================================
+const FIGURE_RADIUS = 0.26;
 const _figBox = new THREE.Box3();
+
+// Waypoints accesibles (lugares "limpios" en cada habitación)
+const MONSTER_WAYPOINTS = [
+  // Sala
+  new THREE.Vector3( 0, 0.92, -22),
+  new THREE.Vector3( 2, 0.92, -25),
+  new THREE.Vector3(-2, 0.92, -25),
+  // Pasillo principal
+  new THREE.Vector3( 0, 0.92, -15),
+  new THREE.Vector3( 0, 0.92, -10),
+  new THREE.Vector3( 0, 0.92, -5),
+  new THREE.Vector3( 0, 0.92, -1),
+  // Corredor lateral + dormitorio
+  new THREE.Vector3( 3.5, 0.92, -9),
+  new THREE.Vector3( 8,   0.92, -9),
+  new THREE.Vector3( 9,   0.92, -11),
+  // Baño
+  new THREE.Vector3(-4, 0.92, -7),
+  // Sala TV
+  new THREE.Vector3(-8, 0.92, -23),
+  // Cocina
+  new THREE.Vector3( 8, 0.92, -23),
+];
+
 function figureBlocked(fx, fz) {
   _figBox.min.set(fx - FIGURE_RADIUS, 0,   fz - FIGURE_RADIUS);
   _figBox.max.set(fx + FIGURE_RADIUS, 2.0, fz + FIGURE_RADIUS);
@@ -871,6 +983,160 @@ function figureBlocked(fx, fz) {
   }
   return false;
 }
+
+/** Busca el waypoint accesible más cercano al jugador (mínimo 3 m de él). */
+function pickWaypointTowardsPlayer() {
+  const pp = controls.position;
+  const fp = env.figure.position;
+  let best = null, bestScore = Infinity;
+  for (const wp of MONSTER_WAYPOINTS) {
+    const toPlayer = wp.distanceTo(pp);
+    const fromFig  = wp.distanceTo(fp);
+    if (toPlayer < 2.5) continue;                 // demasiado cerca del jugador
+    if (figureBlocked(wp.x, wp.z)) continue;       // ocupado / dentro de un muro
+    // Prefiere waypoints cercanos a la figura (menos visualmente raro) que estén
+    // claramente más cerca del jugador que la figura ahora.
+    const figDist = fp.distanceTo(pp);
+    if (toPlayer > figDist - 0.5) continue;        // no acerca, descartado
+    const score = toPlayer + fromFig * 0.4;
+    if (score < bestScore) { bestScore = score; best = wp; }
+  }
+  return best;
+}
+
+// ============== AUDIO DEL MONSTRUO ==============
+// Pasos posicionales con paneo según dirección + capa subgrave.
+function playMonsterStep(distance, panX) {
+  if (!ambientAudio) return;
+  const ac = ambientAudio.ac;
+  const now = ac.currentTime;
+  // Atenuación distancia (curva inversa)
+  const vol = Math.max(0.06, Math.min(0.55, 0.9 / (1 + distance * 0.42)));
+
+  // Cuerpo: ruido marrón filtrado bajo
+  const bufSize = Math.floor(ac.sampleRate * 0.28);
+  const buf = ac.createBuffer(1, bufSize, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < bufSize; i++) {
+    const t = i / bufSize;
+    const w = Math.random() * 2 - 1;
+    last = (last + 0.025 * w) / 1.025;
+    data[i] = last * 6 * Math.exp(-t * 9);
+  }
+  const src = ac.createBufferSource(); src.buffer = buf;
+  const lp = ac.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 160; lp.Q.value = 1.3;
+
+  // Capa subgrave
+  const sub = ac.createOscillator();
+  sub.type = 'sine';
+  sub.frequency.setValueAtTime(58, now);
+  sub.frequency.exponentialRampToValueAtTime(28, now + 0.15);
+  const subG = ac.createGain();
+  subG.gain.setValueAtTime(vol * 0.5, now);
+  subG.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+  const pan = ac.createStereoPanner();
+  pan.pan.value = Math.max(-1, Math.min(1, panX));
+
+  const g = ac.createGain();
+  g.gain.value = vol;
+
+  src.connect(lp).connect(g).connect(pan).connect(ac.destination);
+  sub.connect(subG).connect(pan);
+  src.start(now);
+  sub.start(now); sub.stop(now + 0.24);
+}
+
+// Respiración continua del monstruo (loop) cuya intensidad sube al acercarse.
+let monsterBreath = null;
+function startMonsterBreath() {
+  if (monsterBreath || !ambientAudio) return;
+  const ac = ambientAudio.ac;
+  // Ruido marrón looping
+  const bufSize = Math.floor(ac.sampleRate * 4);
+  const buf = ac.createBuffer(1, bufSize, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < bufSize; i++) {
+    const w = Math.random() * 2 - 1;
+    last = (last + 0.02 * w) / 1.02;
+    data[i] = last * 4.5;
+  }
+  const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+  const bp = ac.createBiquadFilter();
+  bp.type = 'bandpass'; bp.frequency.value = 340; bp.Q.value = 1.1;
+
+  // LFO simula inhalación/exhalación
+  const lfo = ac.createOscillator(); lfo.frequency.value = 0.55;
+  const lfoG = ac.createGain(); lfoG.gain.value = 0.5;
+  const baseG = ac.createGain(); baseG.gain.value = 0.0;
+  lfo.connect(lfoG).connect(baseG.gain);
+
+  // Master que ajustamos según distancia
+  const masterG = ac.createGain(); masterG.gain.value = 0;
+
+  src.connect(bp).connect(baseG).connect(masterG).connect(ac.destination);
+  src.start(); lfo.start();
+  monsterBreath = { masterG, ac };
+}
+function updateMonsterBreath(dt) {
+  if (!monsterBreath || !game.chase.active) {
+    if (monsterBreath) {
+      const cur = monsterBreath.masterG.gain.value;
+      monsterBreath.masterG.gain.value = cur + (0 - cur) * Math.min(1, dt * 4);
+    }
+    return;
+  }
+  const dist = distanceToFigure();
+  const target = Math.max(0, Math.min(0.4, (9 - dist) / 8 * 0.4));
+  const cur = monsterBreath.masterG.gain.value;
+  monsterBreath.masterG.gain.value = cur + (target - cur) * Math.min(1, dt * 3);
+}
+
+// ============== DETECCIÓN DE SUPERFICIE ==============
+// Devuelve el nombre de superficie según la posición del jugador.
+function detectSurface(pos) {
+  const x = pos.x, z = pos.z;
+  // Baño: x=[-7,-1.5], z=[-10,-5]
+  if (x >= -7 && x <= -1.5 && z >= -10 && z <= -5) return 'tile';
+  // Sótano: x=[18,26], z=[-3,5]
+  if (x >= 18 && x <= 26 && z >= -3 && z <= 5) return 'dirt';
+  // Buhardilla: x=[18,26], z=[10,18] (madera muy crujiente)
+  if (x >= 18 && x <= 26 && z >= 10 && z <= 18) return 'wood';
+  // Cocina: x=[5,12], z=[-26,-20] — baldosas también
+  if (x >= 5 && x <= 12 && z >= -26 && z <= -20) return 'tile';
+  // Sala TV: x=[-12,-5], z=[-26,-20] — alfombra
+  if (x >= -12 && x <= -5 && z >= -26 && z <= -20) return 'carpet';
+  return 'wood';
+}
+
+// ============== CHIME al recoger items ==============
+function playPickupChime() {
+  if (!ambientAudio) return;
+  const ac = ambientAudio.ac;
+  const now = ac.currentTime;
+  const notes = [659.25, 783.99, 987.77]; // E5, G5, B5
+  for (let i = 0; i < notes.length; i++) {
+    const t = now + i * 0.07;
+    const osc = ac.createOscillator(); osc.type = 'triangle';
+    osc.frequency.setValueAtTime(notes[i], t);
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.08, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+    osc.connect(g).connect(ac.destination);
+    osc.start(t); osc.stop(t + 0.42);
+  }
+}
+
+// Estado para detección de atasco + paso del monstruo
+const _chaseInternal = {
+  lastPos: new THREE.Vector3(),
+  stuckTimer: 0,
+  stepDistAccumulator: 0,
+};
 
 function updateChase(dt) {
   if (!game.chase.active) return;
@@ -886,24 +1152,27 @@ function updateChase(dt) {
   if (controls.hidden) spd *= 0.25;
   spd += Math.min(1.0, game.chase.timer / 30);
 
+  let movedX = false, movedZ = false;
+  let realMoveX = 0, realMoveZ = 0;
+
   if (dist > 0.05) {
     const dirX = dx / dist;
     const dirZ = dz / dist;
     const step = spd * dt;
 
-    // Movimiento axis-separated → permite deslizar a lo largo de paredes
-    let movedX = false, movedZ = false;
+    // Movimiento axis-separated → deslizar a lo largo de paredes
     if (Math.abs(dirX) > 0.01) {
-      const newX = fp.x + dirX * step;
-      if (!figureBlocked(newX, fp.z)) { fp.x = newX; movedX = true; }
+      const want = dirX * step;
+      const newX = fp.x + want;
+      if (!figureBlocked(newX, fp.z)) { fp.x = newX; movedX = true; realMoveX = want; }
     }
     if (Math.abs(dirZ) > 0.01) {
-      const newZ = fp.z + dirZ * step;
-      if (!figureBlocked(fp.x, newZ)) { fp.z = newZ; movedZ = true; }
+      const want = dirZ * step;
+      const newZ = fp.z + want;
+      if (!figureBlocked(fp.x, newZ)) { fp.z = newZ; movedZ = true; realMoveZ = want; }
     }
 
-    // Si está completamente atascado, prueba a dar un pequeño rodeo
-    // (4 direcciones cardinales en orden aleatorio).
+    // Rodeo cardinal cuando totalmente atascado
     if (!movedX && !movedZ) {
       const tries = [[step, 0], [-step, 0], [0, step], [0, -step]];
       for (let i = tries.length - 1; i > 0; i--) {
@@ -912,17 +1181,68 @@ function updateChase(dt) {
       }
       for (const [tx, tz] of tries) {
         if (!figureBlocked(fp.x + tx, fp.z + tz)) {
-          fp.x += tx; fp.z += tz;
+          fp.x += tx; fp.z += tz; realMoveX = tx; realMoveZ = tz;
           break;
         }
       }
     }
   }
 
+  // --- Detección de atasco profundo: si en 1.5 s casi no se mueve, teleport ---
+  const movedThisFrame = Math.hypot(realMoveX, realMoveZ);
+  if (movedThisFrame < spd * dt * 0.3) {
+    _chaseInternal.stuckTimer += dt;
+    if (_chaseInternal.stuckTimer > 1.5) {
+      const wp = pickWaypointTowardsPlayer();
+      if (wp) {
+        fp.copy(wp);
+        _chaseInternal.stuckTimer = 0;
+        console.log('[STATIC] monstruo desatascado → waypoint', wp.x.toFixed(1), wp.z.toFixed(1));
+      } else {
+        // Sin waypoint razonable: damos un margen extra
+        _chaseInternal.stuckTimer = -2;
+      }
+    }
+  } else {
+    _chaseInternal.stuckTimer = 0;
+  }
+
+  // --- Audio: pasos del monstruo cada ~0.9 m de avance real ---
+  _chaseInternal.stepDistAccumulator += movedThisFrame;
+  if (_chaseInternal.stepDistAccumulator > 0.9) {
+    _chaseInternal.stepDistAccumulator = 0;
+    // Paneo según dirección relativa a la cámara
+    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const toMonster = new THREE.Vector3(fp.x - pp.x, 0, fp.z - pp.z);
+    const len = toMonster.length() || 1;
+    toMonster.divideScalar(len);
+    const panX = camRight.dot(toMonster);
+    playMonsterStep(dist, panX);
+  }
+
+  // Orientación hacia el jugador (solo la caja; el sprite siempre se autobillboardea)
   env.figure.lookAt(pp.x, fp.y, pp.z);
 
+  // ¿Te atrapa?
   if (!controls.hidden && dist < game.chase.catchDistance) {
     triggerDeath('te ha alcanzado.');
+  }
+}
+
+// ============== CAMERA SHAKE basado en proximidad de la figura ==============
+function updateCameraShake() {
+  if (game.dead || game.paused || game.victorious) return;
+  let intensity = 0;
+  if (game.chase.active) {
+    const d = distanceToFigure();
+    if (d < 7) intensity = (7 - d) / 7 * 0.022;
+  }
+  // Cordura baja también tiembla
+  if (game.sanity < 0.4) intensity += (0.4 - game.sanity) * 0.04;
+  if (intensity > 0) {
+    camera.position.x += (Math.random() - 0.5) * intensity;
+    camera.position.y += (Math.random() - 0.5) * intensity;
+    camera.position.z += (Math.random() - 0.5) * intensity;
   }
 }
 function distanceToFigure() {
@@ -1491,6 +1811,9 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05); // clamp anti-stutter
 
   if (!game.paused && !game.journalOpen && !game.dead && !game.victorious) {
+    // Actualiza la superficie actual del jugador para el sonido de pasos
+    controls.audio.setSurface(detectSurface(controls.position));
+
     controls.update(dt);
     env.update(dt, controls.position);
     lighting.update(dt);
@@ -1498,9 +1821,10 @@ function animate() {
     updateSanity(dt);
     updateHeartbeat(dt);
     updatePassiveEvents(dt);
+    updateHideLogic(dt);
+    updateMonsterBreath(dt);
+    updateCameraShake();
   } else {
-    // Cuando está pausado seguimos animando la cámara mediante update interna
-    // de controls (que detecta frozen y deja la cámara estática).
     controls.update(dt);
   }
 

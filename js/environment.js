@@ -874,21 +874,41 @@ export function createEnvironment(scene) {
     name: 'wardrobe',
   };
 
-  // Trigger invisible delante del armario (raycaster lo detecta)
+  // -------------------------------------------------------------
+  // ESCONDITES — 3 sitios donde meterte. Cada uno es un trigger
+  // invisible delante de un mueble. Todos llaman al mismo callback.
+  // -------------------------------------------------------------
   let hideRequestedCallback = null;
-  const hideTrigger = new THREE.Mesh(
-    new THREE.BoxGeometry(0.4, 1.6, 0.4),
-    new THREE.MeshBasicMaterial({ visible: false })
-  );
-  hideTrigger.position.set(-3.7, 1.0, -26.5);
-  hideTrigger.userData.interactable = true;
-  hideTrigger.userData.prompt = 'esconderse';
-  hideTrigger.userData.hideAction = true;
-  hideTrigger.userData.action = () => {
-    if (hideRequestedCallback) hideRequestedCallback();
-  };
-  scene.add(hideTrigger);
-  interactables.push(hideTrigger);
+  function makeHideTrigger(x, y, z, prompt) {
+    const t = new THREE.Mesh(
+      new THREE.BoxGeometry(0.4, 1.6, 0.4),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    t.position.set(x, y, z);
+    t.userData.interactable = true;
+    t.userData.prompt = prompt;
+    t.userData.hideAction = true;
+    t.userData.action = () => { if (hideRequestedCallback) hideRequestedCallback(); };
+    scene.add(t);
+    interactables.push(t);
+    return t;
+  }
+
+  // 1) Armario grande de la sala (existente)
+  makeHideTrigger(-3.7, 1.0, -26.5, 'esconderse en el armario');
+
+  // 2) Armario adicional en el dormitorio — primero el mueble
+  const bedroomWardrobe = createWardrobe();
+  bedroomWardrobe.position.set(10.4, 0, -6.5);
+  bedroomWardrobe.rotation.y = Math.PI / 2; // mira al oeste (jugador entrando del corredor)
+  scene.add(bedroomWardrobe);
+  colliders.push(new THREE.Box3().setFromObject(bedroomWardrobe));
+  // Trigger delante del armario del dormitorio
+  makeHideTrigger(9.8, 1.0, -6.5, 'esconderse en el armario');
+
+  // 3) Debajo de la cama (la cama está en 9.0, 0, -11.5; ancho 1.4)
+  // Trigger al lado de la cama mirándola por el costado
+  makeHideTrigger(8.0, 0.4, -11.5, 'meterse bajo la cama');
 
   // ===========================================================
   // SALIDA — puerta trasera del pasillo (la "victoria")
@@ -930,6 +950,39 @@ export function createEnvironment(scene) {
     }
     originalDoorAction();
   };
+
+  // ---------- TELARAÑAS (procedural, en esquinas oscuras) ----------
+  const cobwebTex = makeCobwebTexture();
+  function addCobweb(x, y, z, rotY, scale = 0.7) {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(scale, scale),
+      new THREE.MeshBasicMaterial({
+        map: cobwebTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+      })
+    );
+    m.position.set(x, y, z);
+    m.rotation.y = rotY;
+    scene.add(m);
+  }
+  // Esquinas del pasillo principal (en lo alto)
+  addCobweb(-1.35,  2.85,  -1.0,  Math.PI / 2, 0.8);
+  addCobweb( 1.35,  2.85,  -17,  -Math.PI / 2, 0.8);
+  addCobweb(-1.35,  2.85, -12,    Math.PI / 2, 0.7);
+  // Sala
+  addCobweb(-4.85, 2.9, -27, Math.PI / 2, 1.1);
+  addCobweb( 4.85, 2.9, -19, -Math.PI / 2, 1.0);
+  // Baño
+  addCobweb(-6.85, 2.8, -9.5, Math.PI / 2, 0.7);
+  // Buhardilla (telarañas grandes)
+  addCobweb(18.2, 2.3, 11, Math.PI / 2, 1.3);
+  addCobweb(25.8, 2.3, 17, -Math.PI / 2, 1.3);
+  // Sótano
+  addCobweb(18.2, 2.4, -2, Math.PI / 2, 1.0);
+  addCobweb(25.8, 2.4, 4, -Math.PI / 2, 1.0);
 
   // ---------- POLVO FLOTANTE ----------
   const dust = addDustParticles(scene);
@@ -1587,6 +1640,74 @@ function createTable() {
     group.add(leg);
   }
   return group;
+}
+
+// =============================================================
+// Telaraña procedural (CanvasTexture con alfa)
+// Líneas radiales desde una esquina + líneas concéntricas curvadas
+// =============================================================
+function makeCobwebTexture() {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  // Fondo transparente
+  ctx.clearRect(0, 0, size, size);
+
+  // Origen en una esquina superior izquierda (la telaraña cuelga de ahí)
+  const ox = 10, oy = 10;
+  ctx.strokeStyle = 'rgba(200, 200, 200, 0.75)';
+  ctx.lineWidth = 1;
+  ctx.lineCap = 'round';
+
+  // Radiales
+  const radials = 9;
+  const radiusMax = size * 1.15;
+  for (let i = 0; i < radials; i++) {
+    const ang = (i / (radials - 1)) * (Math.PI * 0.5);
+    const x = ox + Math.cos(ang) * radiusMax;
+    const y = oy + Math.sin(ang) * radiusMax;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  }
+
+  // Hilos transversales (arcos curvos entre radiales sucesivos)
+  ctx.strokeStyle = 'rgba(220, 220, 220, 0.5)';
+  for (let r = 30; r < radiusMax; r += 26) {
+    for (let i = 0; i < radials - 1; i++) {
+      const a1 = (i / (radials - 1)) * (Math.PI * 0.5);
+      const a2 = ((i + 1) / (radials - 1)) * (Math.PI * 0.5);
+      const x1 = ox + Math.cos(a1) * r;
+      const y1 = oy + Math.sin(a1) * r;
+      const x2 = ox + Math.cos(a2) * r;
+      const y2 = oy + Math.sin(a2) * r;
+      // pequeño "ondulado" en el medio
+      const mx = (x1 + x2) / 2 + (Math.random() - 0.5) * 6;
+      const my = (y1 + y2) / 2 + (Math.random() - 0.5) * 6;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo(mx, my, x2, y2);
+      ctx.stroke();
+    }
+  }
+
+  // Pequeñas motas de polvo atrapadas
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+  for (let i = 0; i < 8; i++) {
+    const r = Math.random() * radiusMax * 0.8 + 20;
+    const a = Math.random() * Math.PI * 0.5;
+    ctx.beginPath();
+    ctx.arc(ox + Math.cos(a) * r, oy + Math.sin(a) * r, 1.2 + Math.random(), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
 }
 
 // =============================================================

@@ -360,44 +360,105 @@ export function createControls(camera, domElement, colliders, interactables) {
 }
 
 // =============================================================
-// Audio procedural de pasos (WebAudio).
-// Pequeño "tac" de ruido filtrado, sin assets externos.
+// Audio procedural de pasos (WebAudio) — versión PRO.
+// Cada paso = transitorio "click" + cuerpo ruido filtrado + crujido aleatorio,
+// con variación de pitch, paneo estéreo L/R alternante y SUPERFICIES:
+//   wood (madera, default), tile (baldosa), dirt (tierra), carpet, stone.
 // =============================================================
 function createFootstepAudio() {
   let ctx = null;
+  let stepCount = 0;
+  let currentSurface = 'wood';
+
   function ensure() {
     if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
     return ctx;
   }
 
+  // Parámetros por superficie
+  const SURFACE_PARAMS = {
+    wood:   { lpFreq: 380, dur: 0.14, clickFreq: 2200, clickVol: 0.06, gainMul: 0.85, creakChance: 0.10 },
+    tile:   { lpFreq: 800, dur: 0.08, clickFreq: 4200, clickVol: 0.10, gainMul: 1.00, creakChance: 0.0  },
+    stone:  { lpFreq: 550, dur: 0.10, clickFreq: 3200, clickVol: 0.08, gainMul: 0.95, creakChance: 0.0  },
+    dirt:   { lpFreq: 240, dur: 0.22, clickFreq: 700,  clickVol: 0.03, gainMul: 0.70, creakChance: 0.0  },
+    carpet: { lpFreq: 200, dur: 0.18, clickFreq: 0,    clickVol: 0.0,  gainMul: 0.55, creakChance: 0.0  },
+  };
+
   return {
-    step(vol = 0.7) {
+    step(vol = 0.7, surfaceOverride = null) {
       const ac = ensure();
       if (ac.state === 'suspended') ac.resume();
-
       const now = ac.currentTime;
-      // Ruido corto
-      const bufSize = Math.floor(ac.sampleRate * 0.12);
+      stepCount++;
+
+      const surface = surfaceOverride || currentSurface;
+      const p = SURFACE_PARAMS[surface] || SURFACE_PARAMS.wood;
+
+      // Pitch global del paso (±8 %)
+      const pitchMul = 0.92 + Math.random() * 0.16;
+
+      // Paneo estéreo alternante leve (izq/der por pie)
+      const panner = ac.createStereoPanner();
+      panner.pan.value = (stepCount % 2 === 0 ? -0.18 : 0.18);
+      panner.connect(ac.destination);
+
+      // === BODY: ruido marrón con envolvente exponencial, lowpass ===
+      const bufSize = Math.floor(ac.sampleRate * p.dur);
       const buf = ac.createBuffer(1, bufSize, ac.sampleRate);
       const data = buf.getChannelData(0);
+      let last = 0;
       for (let i = 0; i < bufSize; i++) {
         const t = i / bufSize;
-        data[i] = (Math.random() * 2 - 1) * Math.exp(-t * 12);
+        // Brown noise (integrador de white)
+        const white = Math.random() * 2 - 1;
+        last = (last + 0.03 * white) / 1.03;
+        data[i] = last * 4 * Math.exp(-t * (surface === 'tile' ? 18 : 12));
       }
-      const src = ac.createBufferSource();
-      src.buffer = buf;
-
-      const filt = ac.createBiquadFilter();
-      filt.type = 'lowpass';
-      filt.frequency.value = 320 + Math.random() * 90;
-      filt.Q.value = 0.7;
-
-      const g = ac.createGain();
-      g.gain.value = 0.18 * vol;
-
-      src.connect(filt).connect(g).connect(ac.destination);
+      const src = ac.createBufferSource(); src.buffer = buf;
+      const lp = ac.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = p.lpFreq * pitchMul;
+      lp.Q.value = 0.7;
+      const bodyG = ac.createGain();
+      bodyG.gain.value = 0.20 * vol * p.gainMul;
+      src.connect(lp).connect(bodyG).connect(panner);
       src.start(now);
+
+      // === CLICK transitorio (impacto inicial, solo en superficies duras) ===
+      if (p.clickFreq > 0) {
+        const click = ac.createOscillator();
+        click.type = 'triangle';
+        click.frequency.setValueAtTime(p.clickFreq * pitchMul, now);
+        click.frequency.exponentialRampToValueAtTime(p.clickFreq * pitchMul * 0.5, now + 0.015);
+        const cg = ac.createGain();
+        cg.gain.setValueAtTime(p.clickVol * vol, now);
+        cg.gain.exponentialRampToValueAtTime(0.001, now + 0.02);
+        click.connect(cg).connect(panner);
+        click.start(now); click.stop(now + 0.025);
+      }
+
+      // === CRUJIDO ocasional (solo madera) ===
+      if (p.creakChance > 0 && Math.random() < p.creakChance) {
+        const creak = ac.createOscillator();
+        creak.type = 'sawtooth';
+        const cf = 240 + Math.random() * 110;
+        creak.frequency.setValueAtTime(cf, now + 0.04);
+        creak.frequency.linearRampToValueAtTime(cf * 1.45, now + 0.20);
+        const creakBp = ac.createBiquadFilter();
+        creakBp.type = 'bandpass';
+        creakBp.frequency.value = cf * 2.2;
+        creakBp.Q.value = 12;
+        const cg = ac.createGain();
+        cg.gain.setValueAtTime(0, now);
+        cg.gain.linearRampToValueAtTime(0.05 * vol, now + 0.08);
+        cg.gain.linearRampToValueAtTime(0, now + 0.24);
+        creak.connect(creakBp).connect(cg).connect(panner);
+        creak.start(now); creak.stop(now + 0.26);
+      }
     },
+
+    setSurface(s) { currentSurface = s; },
+    getSurface()  { return currentSurface; },
 
     clickInteract() {
       const ac = ensure();
