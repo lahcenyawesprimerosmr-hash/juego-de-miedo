@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STATIC // a horror prototype</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <!-- Three.js via CDN + Import Map for ES Modules -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- VHS / CRT post-overlays (encima del canvas) -->
+    <div class="vhs-scanlines" aria-hidden="true"></div>
+    <div class="vhs-grain" aria-hidden="true"></div>
+    <div class="vhs-vignette" aria-hidden="true"></div>
+    <div class="vhs-bleed" aria-hidden="true"></div>
+
+    <!-- HUD -->
+    <div id="hud">
+      <div id="crosshair" class="dot"></div>
+      <div id="interact-prompt" class="hidden">[ E ] interactuar</div>
+
+      <!-- Barras (esquina inf. izq.) -->
+      <div id="meters">
+        <div id="battery" class="meter">
+          <span class="label">LINTERNA</span>
+          <div class="bar"><div class="fill" id="battery-fill"></div></div>
+        </div>
+        <div id="stamina" class="meter">
+          <span class="label">AIRE</span>
+          <div class="bar"><div class="fill" id="stamina-fill"></div></div>
+        </div>
+        <div id="sanity" class="meter">
+          <span class="label">CORDURA</span>
+          <div class="bar"><div class="fill" id="sanity-fill"></div></div>
+        </div>
+      </div>
+
+      <!-- Objetivo actual -->
+      <div id="objective">
+        <span class="dot"></span><span id="objective-text">despertar...</span>
+      </div>
+
+      <!-- Inventario lateral (esquina inf. der.) -->
+      <div id="inventory" class="hidden">
+        <div class="title">INVENTARIO</div>
+        <div id="inventory-items"></div>
+      </div>
+
+      <!-- Toast de "objeto recogido" -->
+      <div id="item-toast" class="hidden"></div>
+
+      <!-- Latido cardíaco visual (esquina sup. izq.) -->
+      <div id="heart-indicator" class="hidden">
+        <div class="heart-icon">♥</div>
+      </div>
+
+      <!-- Sangre en bordes cuando baja la cordura -->
+      <div id="blood-vignette" class="hidden"></div>
+
+      <div id="rec-indicator">
+        <span class="rec-dot"></span> REC · <span id="timecode">00:00:00</span>
+      </div>
+
+      <div id="subtitle" class="hidden"></div>
+    </div>
+
+    <!-- Vista "rendija" cuando estás escondido en el armario -->
+    <div id="hide-overlay" class="hidden">
+      <div class="slit slit-top"></div>
+      <div class="slit slit-bottom"></div>
+      <div class="hide-hint">[ E ] salir · quieto y en silencio</div>
+    </div>
+
+    <!-- Diario (Tab) -->
+    <div id="journal" class="hidden">
+      <div class="journal-paper">
+        <h2>diario</h2>
+        <div id="journal-entries">
+          <p class="empty">aún no has encontrado nada que leer.</p>
+        </div>
+        <div class="close-hint">[ Tab ] cerrar</div>
+      </div>
+    </div>
+
+    <!-- Menú de pausa (Esc) -->
+    <div id="pause-menu" class="hidden">
+      <div class="title">— PAUSA —</div>
+      <button class="menu-btn" data-action="resume">continuar</button>
+      <button class="menu-btn" data-action="restart">reiniciar</button>
+      <button class="menu-btn" data-action="quit">salir</button>
+    </div>
+
+    <!-- Game Over -->
+    <div id="game-over" class="hidden">
+      <div class="go-title">TE HA ENCONTRADO</div>
+      <div class="go-sub" id="go-subtext">no había salida.</div>
+      <button class="menu-btn" data-action="restart">intentar otra vez</button>
+    </div>
+
+    <!-- Victoria -->
+    <div id="victory-screen" class="hidden">
+      <div class="vic-title">HAS ESCAPADO</div>
+      <div class="vic-sub">por ahora.</div>
+      <button class="menu-btn" data-action="restart">jugar de nuevo</button>
+    </div>
+
+    <!-- Fundido a negro para teleports (escaleras) -->
+    <div id="fade-overlay"></div>
+
+    <!-- SCREAMER overlay: cara a pantalla completa cuando se abre la puerta principal.
+         La <img> intenta cargar tu archivo de imagen. Si no existe (404),
+         JS la oculta y se muestra el <canvas> con la cara procedural. -->
+    <div id="screamer-overlay" aria-hidden="true">
+      <canvas id="screamer-canvas" width="800" height="600"></canvas>
+      <img id="screamer-img" src="assets/textures/screamer.jpg" alt="" />
+    </div>
+
+    <!-- Pantalla de inicio (necesaria para que el usuario "click" -> pointer lock + audio context) -->
+    <div id="start-screen">
+      <div class="title">— STATIC —</div>
+      <div class="tagline">a prototype in fear</div>
+      <div class="controls-info">
+        <span>WASD</span> · moverse<br/>
+        <span>RATÓN</span> · mirar<br/>
+        <span>E / CLICK</span> · interactuar<br/>
+        <span>SHIFT</span> · correr · <span>F</span> · linterna
+      </div>
+      <button id="start-btn">[ click para empezar ]</button>
+      <button id="open-cust-btn" class="cust-link-btn">personalizar imágenes →</button>
+      <div class="warning">usa auriculares · juega a oscuras</div>
+    </div>
+
+    <!-- Panel de personalización de imágenes (screamer + bicho) -->
+    <div id="customization" class="hidden">
+      <div class="cust-panel">
+        <h2>— PERSONALIZAR —</h2>
+        <p class="cust-hint">sube tus propias imágenes · se guardan en este navegador</p>
+
+        <div class="cust-slot">
+          <div class="cust-slot-head">
+            <span class="cust-label">imagen del SCREAMER</span>
+            <button class="cust-btn-clear" data-clear="screamer">quitar</button>
+          </div>
+          <div class="cust-preview" id="screamer-preview">
+            <span class="cust-empty">— procedural por defecto —</span>
+          </div>
+          <label class="cust-file-btn">
+            elegir archivo...
+            <input type="file" accept="image/*" id="upload-screamer" hidden />
+          </label>
+          <div class="cust-help">se muestra a pantalla completa cuando abres la puerta del fondo</div>
+        </div>
+
+        <div class="cust-slot">
+          <div class="cust-slot-head">
+            <span class="cust-label">imagen del BICHO</span>
+            <button class="cust-btn-clear" data-clear="figure">quitar</button>
+          </div>
+          <div class="cust-preview" id="figure-preview">
+            <span class="cust-empty">— caja oscura por defecto —</span>
+          </div>
+          <label class="cust-file-btn">
+            elegir archivo...
+            <input type="file" accept="image/*" id="upload-figure" hidden />
+          </label>
+          <div class="cust-help">se aplica como sprite 3D al perseguidor (mira siempre a la cámara)</div>
+        </div>
+
+        <button class="menu-btn" id="close-cust-btn">cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Detector de carga: si los módulos NO se ejecutan (típico cuando se abre
+       index.html con doble click en lugar de servir desde http://localhost),
+       este aviso se queda visible y le dice al usuario qué hacer. -->
+  <div id="boot-check" style="position:fixed;inset:0;z-index:5000;
+       background:#0a0a0a;color:#e6dca0;font-family:'Courier New',monospace;
+       display:flex;align-items:center;justify-content:center;text-align:center;
+       padding:30px;font-size:14px;line-height:1.7;">
+    cargando three.js...
+  </div>
+  <script>
+    // Si tras 3.5 s seguimos sin que main.js haya marcado __booted, mostramos
+    // un mensaje claro: los ES modules no están cargando.
+    setTimeout(() => {
+      if (!window.__booted) {
+        const w = document.getElementById('boot-check');
+        if (w) w.innerHTML =
+          '<div style="max-width:640px">' +
+          '<div style="font-size:22px;color:#c25049;margin-bottom:18px">// THE JS MODULES NO HAN CARGADO</div>' +
+          'Casi seguro: abriste <b>index.html</b> con doble click.<br>' +
+          'Eso usa <code>file://</code> y los <code>import</code> + import-maps fallan en silencio.<br><br>' +
+          '<span style="color:#7aa089">SOLUCIÓN — abre PowerShell en la carpeta del juego y ejecuta UNO:</span><br><br>' +
+          '<b style="color:#fff">python -m http.server 8080</b><br>' +
+          '<b style="color:#fff">npx serve .</b><br>' +
+          '<b style="color:#fff">php -S localhost:8080</b><br><br>' +
+          'Luego abre <b style="color:#7aa089">http://localhost:8080</b><br><br>' +
+          '<span style="font-size:11px;color:#888">' +
+          '(o instala la extensión "Live Server" en VSCode y dale a <i>Go Live</i>)</span>' +
+          '</div>';
+      }
+    }, 3500);
+  </script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

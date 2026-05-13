@@ -1,0 +1,25 @@
+# Configuración local de Claude Code (no compartir)
+.claude/
+
+# Dependencias (por si añades npm en el futuro)
+node_modules/
+
+# Basura de SO
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Editores
+.vscode/
+.idea/
+
+# Imágenes sueltas en la raíz del proyecto
+# (las del juego viven en assets/textures/, ahí SÍ se commitean)
+/*.jpg
+/*.jpeg
+/*.png
+/*.gif
+/*.webp
+
+# Logs
+*.log
